@@ -75,6 +75,7 @@
     <div class="bar" style="margin-top:8px">
       <label class="chk"><input type="checkbox" id="optSend"> 내 버프 파티원에게 보내기</label>
       <label class="chk"><input type="checkbox" id="optHear"> 파티원 버프도 알림 받기</label>
+      <label class="chk"><input type="checkbox" id="optNickPrefix"> 파티원 알림 앞에 닉네임 붙이기</label>
     </div>
     <div id="party"></div>
   </div>
@@ -103,7 +104,7 @@ const DEFAULT_MSG = { pre: '{이름} {초}초 남음', end: '{이름} 꺼짐' };
 const LS = 'mlBuffAlarm.v1';
 
 const defaultState = () => ({
-  sound: true, voice: true, popup: true, nick: '', room: '', send: true, hear: true,
+  sound: true, voice: true, popup: true, nick: '', room: '', send: true, hear: true, nickPrefix: false,
   buffs: [
     { id: 'holy_symbol', name: '홀리심볼', dur: 120, pre: 10, key: 'PageDown', msg: {} },
     { id: 'wind_booster', name: '윈드부스터', dur: 200, pre: 10, key: '', msg: {} },
@@ -220,9 +221,9 @@ function tick() {
     if (!p.ended) {
       remain = p.dur - (now - p.start) / 1000;
       if (p.pre > 0 && !p.prewarned && remain <= p.pre && remain > 0) {
-        p.prewarned = true; if (S.hear) alertMsg(p.nick + ' ' + render(p, 'pre', Math.round(remain)), 'pre');
+        p.prewarned = true; if (S.hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'pre', Math.round(remain)), 'pre');
       }
-      if (remain <= 0) { p.ended = true; remain = null; if (S.hear) alertMsg(p.nick + ' ' + render(p, 'end'), 'end'); }
+      if (remain <= 0) { p.ended = true; remain = null; if (S.hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'end'), 'end'); }
     }
     if (el) paintRow(el, remain, p.pre, p.ended);
   }
@@ -301,7 +302,7 @@ $('addBuff').onclick = () => {
 };
 
 // ---------- 옵션 ----------
-for (const [el, k] of [['optSound', 'sound'], ['optVoice', 'voice'], ['optPopup', 'popup'], ['optSend', 'send'], ['optHear', 'hear']]) {
+for (const [el, k] of [['optSound', 'sound'], ['optVoice', 'voice'], ['optPopup', 'popup'], ['optSend', 'send'], ['optHear', 'hear'], ['optNickPrefix', 'nickPrefix']]) {
   $(el).checked = S[k]; $(el).onchange = () => { S[k] = $(el).checked; save(); };
 }
 let nickTimer;
