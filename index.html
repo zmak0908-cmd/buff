@@ -50,9 +50,9 @@
   <h1>메랜 버프 알리미 <span class="small" id="keyState"></span></h1>
   <div class="bar">
     <button id="toggleKeys" class="red">■ 키 감지 끄기</button>
-    <label class="chk"><input type="checkbox" id="optSound"> 효과음</label>
     <label class="chk"><input type="checkbox" id="optVoice"> 음성</label>
     <label class="chk"><input type="checkbox" id="optPopup"> 팝업</label>
+    <label class="chk">🔊 음성 음량 <input type="range" id="optVol" min="0" max="100" style="width:100px"> <span id="volNum" class="small"></span></label>
     <span class="grow"></span>
     <button id="addBuff">＋ 버프 추가</button>
   </div>
@@ -104,7 +104,7 @@ const DEFAULT_MSG = { pre: '{이름} {초}초 남음', end: '{이름} 꺼짐' };
 const LS = 'mlBuffAlarm.v1';
 
 const defaultState = () => ({
-  sound: true, voice: true, popup: true, nick: '', room: '', send: true, hear: true, nickPrefix: false,
+  sound: true, voice: true, popup: true, nick: '', room: '', send: true, hear: true, nickPrefix: false, volume: 80, partyMute: [], partyHide: [],
   buffs: [],      // 처음 여는 사람은 빈 목록 → 본인이 쓰는 버프만 직접 추가
 });
 let S;
@@ -130,7 +130,7 @@ function beep(kind) {
     let t = actx.currentTime;
     for (const f of seq) {
       const o = actx.createOscillator(), g = actx.createGain();
-      o.frequency.value = f; o.type = 'square'; g.gain.value = 0.08;
+      o.frequency.value = f; o.type = 'square'; g.gain.value = 0.12 * (S.volume / 100) ** 2;
       o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + 0.15); t += 0.19;
     }
   } catch {}
@@ -143,7 +143,7 @@ function pickVoice() {
 speechSynthesis.onvoiceschanged = pickVoice; pickVoice();
 function speak(text) {
   const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'ko-KR'; if (koVoice) u.voice = koVoice; u.rate = 1.05;
+  u.lang = 'ko-KR'; if (koVoice) u.voice = koVoice; u.rate = 1.05; u.volume = S.volume / 100;
   speechSynthesis.speak(u);
 }
 let popTimer;
@@ -217,12 +217,13 @@ function tick() {
   for (const [k, p] of Object.entries(party)) {
     const el = document.querySelector(`#party .row[data-k="${CSS.escape(k)}"]`);
     let remain = null;
+    const hear = S.hear && !S.partyMute.includes(pid(p)) && !S.partyHide.includes(pid(p));
     if (!p.ended) {
       remain = p.dur - (now - p.start) / 1000;
       if (p.pre > 0 && !p.prewarned && remain <= p.pre && remain > 0) {
-        p.prewarned = true; if (S.hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'pre', Math.round(remain)), 'pre');
+        p.prewarned = true; if (hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'pre', Math.round(remain)), 'pre');
       }
-      if (remain <= 0) { p.ended = true; remain = null; if (S.hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'end'), 'end'); }
+      if (remain <= 0) { p.ended = true; remain = null; if (hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'end'), 'end'); }
     }
     if (el) paintRow(el, remain, p.pre, p.ended);
   }
@@ -301,9 +302,13 @@ $('addBuff').onclick = () => {
 };
 
 // ---------- 옵션 ----------
-for (const [el, k] of [['optSound', 'sound'], ['optVoice', 'voice'], ['optPopup', 'popup'], ['optSend', 'send'], ['optHear', 'hear'], ['optNickPrefix', 'nickPrefix']]) {
+S.sound = false;   // 효과음(삐삐)은 쓰지 않음 — 음성 문구만
+for (const [el, k] of [['optVoice', 'voice'], ['optPopup', 'popup'], ['optSend', 'send'], ['optHear', 'hear'], ['optNickPrefix', 'nickPrefix']]) {
   $(el).checked = S[k]; $(el).onchange = () => { S[k] = $(el).checked; save(); };
 }
+$('optVol').value = S.volume; $('volNum').textContent = S.volume;
+$('optVol').oninput = () => { S.volume = +$('optVol').value; $('volNum').textContent = S.volume; save(); };
+$('optVol').onchange = () => { speechSynthesis.cancel(); speak('음량 확인'); };   // 놓으면 음성으로 크기 확인
 let nickTimer;
 $('nick').value = S.nick || ''; $('nick').oninput = () => {
   S.nick = $('nick').value.trim(); save();
@@ -382,15 +387,30 @@ function onMqtt(topic, raw) {
                prewarned: remain <= (m.pre || 0), ended: remain <= 0 };
   drawParty();
 }
+// 파티원 버프 이름표 (닉네임|버프이름) → 다시 걸어도, 페이지를 다시 열어도 숨김/알림 끔 유지
+const pid = p => p.nick + '|' + p.name;
+function toggleList(key, ident) {
+  const a = S[key]; const i = a.indexOf(ident);
+  if (i >= 0) a.splice(i, 1); else a.push(ident);
+  save(); drawParty();
+}
 function drawParty() {
-  const keys = Object.keys(party).sort();
-  $('party').innerHTML = keys.length ? keys.map(k => `
-    <div class="row" data-k="${esc(k)}"><span class="dot">●</span><span class="who">${esc(party[k].nick)}</span>
-    <span class="name">${esc(party[k].name)}</span><span class="time">대기</span><span class="grow"></span>
-    <button class="ghost" data-x="${esc(k)}">✕</button></div>`).join('')
-    : `<div class="small" style="margin-top:8px">${S.room ? '파티원 버프가 여기에 보여요.' : '방을 만들거나 방 코드로 들어오면 공유가 시작돼요.'}</div>`;
+  const all = Object.keys(party).sort((a, b) => pid(party[a]).localeCompare(pid(party[b])));
+  const hidden = all.filter(k => S.partyHide.includes(pid(party[k])));
+  const keys = all.filter(k => !hidden.includes(k));
+  $('party').innerHTML = (keys.length ? keys.map(k => {
+      const p = party[k], muted = S.partyMute.includes(pid(p));
+      return `<div class="row" data-k="${esc(k)}"><span class="dot">●</span><span class="who">${esc(p.nick)}</span>
+      <span class="name" style="${muted ? 'color:var(--sub)' : ''}">${esc(p.name)}</span><span class="time">대기</span><span class="grow"></span>
+      <button data-mute="${esc(pid(p))}" style="${muted ? 'color:var(--pre)' : ''}" class="${muted ? '' : 'ghost'}">${muted ? '🔕 알림 꺼짐' : '🔔 알림 켜짐'}</button>
+      <button class="ghost" data-hide="${esc(pid(p))}">숨기기</button></div>`;
+    }).join('')
+    : `<div class="small" style="margin-top:8px">${S.room ? '파티원 버프가 여기에 보여요.' : '방을 만들거나 방 코드로 들어오면 공유가 시작돼요.'}</div>`)
+    + (hidden.length ? `<button class="ghost" id="unhide" style="margin-top:4px">숨긴 버프 ${hidden.length}개 다시 보이기</button>` : '');
   $('roomCode').textContent = S.room ? '방 코드: ' + S.room : '';
-  document.querySelectorAll('#party [data-x]').forEach(b => b.onclick = () => { delete party[b.dataset.x]; drawParty(); });
+  document.querySelectorAll('#party [data-mute]').forEach(b => b.onclick = () => toggleList('partyMute', b.dataset.mute));
+  document.querySelectorAll('#party [data-hide]').forEach(b => b.onclick = () => toggleList('partyHide', b.dataset.hide));
+  if ($('unhide')) $('unhide').onclick = () => { S.partyHide = []; save(); drawParty(); };
   tick();
 }
 async function joinRoom(room) {
