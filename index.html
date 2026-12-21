@@ -105,10 +105,7 @@ const LS = 'mlBuffAlarm.v1';
 
 const defaultState = () => ({
   sound: true, voice: true, popup: true, nick: '', room: '', send: true, hear: true, nickPrefix: false,
-  buffs: [
-    { id: 'holy_symbol', name: '홀리심볼', dur: 120, pre: 10, key: 'PageDown', msg: {} },
-    { id: 'wind_booster', name: '윈드부스터', dur: 200, pre: 10, key: '', msg: {} },
-  ],
+  buffs: [],      // 처음 여는 사람은 빈 목록 → 본인이 쓰는 버프만 직접 추가
 });
 let S;
 try { S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS) || '{}')); } catch { S = defaultState(); }
@@ -176,7 +173,9 @@ function stopBuff(id) {
 }
 
 function draw() {
-  $('mine').innerHTML = S.buffs.map(b => `
+  $('mine').innerHTML = !S.buffs.length
+    ? `<div class="row small">등록된 버프가 없어요. 내가 직접 거는 버프가 있으면 오른쪽 위 [＋ 버프 추가]로 등록하세요. 파티원 버프만 볼 거라면 비워 둬도 돼요.</div>`
+    : S.buffs.map(b => `
     <div class="row" data-id="${b.id}">
       <span class="dot">●</span>
       <span class="name">${esc(b.name)}</span>
