@@ -15,6 +15,7 @@
   button:hover { filter:brightness(1.15); }
   button.blue { background:var(--blue); } button.red { background:var(--end); } button.ghost { background:transparent; color:var(--sub); }
   input[type=text], input[type=number] { background:#0f1115; color:#fff; border:1px solid var(--line); border-radius:5px; padding:5px 6px; font-family:inherit; font-size:13px; }
+  select { background:var(--btn); color:#fff; border:0; border-radius:6px; padding:6px 8px; font-family:inherit; font-size:14px; font-weight:bold; min-width:120px; }
   input[type=number] { width:62px; text-align:center; }
   label.chk { display:inline-flex; align-items:center; gap:4px; margin-right:10px; cursor:pointer; }
   .bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
@@ -57,6 +58,15 @@
     <button id="addBuff">＋ 버프 추가</button>
   </div>
 
+  <div class="bar" style="margin-top:10px">
+    <span>캐릭터 프로필</span>
+    <select id="profSel"></select>
+    <span class="small" id="profNone">없음 · [＋ 프로필 저장]을 누르면 지금 버프가 저장돼요</span>
+    <button id="profNew" class="blue"></button>
+    <button id="profRen">이름 변경</button>
+    <button id="profDel" class="ghost">삭제</button>
+  </div>
+
   <h2>내 버프</h2>
   <div id="mine"></div>
 
@@ -84,6 +94,7 @@
     · 이 페이지가 켜져 있는 창(앞에 떠 있는 창)에서 스킬키를 누르면 지속시간을 세고, 다시 누르면 처음부터 셉니다.<br>
     · 게임 창이 앞에 있을 때 누른 키는 브라우저가 받을 수 없어요 → 남은 시간 숫자를 클릭하거나, 폰에 이 페이지를 열고 키패드를 폰에 연결해 쓰세요.<br>
     · 남은 시간 클릭: 시작/다시 시작 · 오른쪽 클릭: 멈춤 · ⚙: 지속시간·알림·스킬키·문구 설정<br>
+    · 캐릭터 프로필: 버프·지속시간·스킬키·문구가 캐릭터별로 저장돼요. 바꾼 내용은 선택된 프로필에 자동 저장됩니다.<br>
     · 공유: 방 만들기 → 링크 복사 → 파티원에게 링크 보내기 → 파티원은 링크를 누르면 바로 입장 (코드 복사 후 "받은 방 코드"로 입장도 가능). 같은 방 사람끼리 서로의 버프가 실시간으로 보여요.
   </div>
 </div>
@@ -105,11 +116,17 @@ const LS = 'mlBuffAlarm.v1';
 
 const defaultState = () => ({
   sound: true, voice: true, popup: true, nick: '', room: '', send: true, hear: true, nickPrefix: false, volume: 80, partyMute: [], partyHide: [],
+  profiles: [], profile: '',   // 캐릭터 프로필 [{name, buffs}] / 선택된 이름. buffs 는 항상 선택된 프로필의 목록
   buffs: [],      // 처음 여는 사람은 빈 목록 → 본인이 쓰는 버프만 직접 추가
 });
 let S;
 try { S = Object.assign(defaultState(), JSON.parse(localStorage.getItem(LS) || '{}')); } catch { S = defaultState(); }
-const save = () => localStorage.setItem(LS, JSON.stringify(S));
+const curProf = () => S.profiles.find(p => p.name === S.profile);
+if (!curProf()) S.profile = '';
+const save = () => {
+  const p = curProf(); if (p) p.buffs = S.buffs;      // 바꾼 내용은 선택된 프로필에 자동 저장
+  localStorage.setItem(LS, JSON.stringify(S));
+};
 
 // 실행 상태 (저장 안 함)
 const run = {};          // id -> {start, prewarned, ended}
@@ -184,7 +201,7 @@ function draw() {
       <span class="small">스킬키 <b style="color:#fff">${esc(keyLabel(b.key))}</b></span>
       <button class="cfg">⚙</button>
     </div>`).join('');
-  document.querySelectorAll('#mine .row').forEach(r => {
+  document.querySelectorAll('#mine .row[data-id]').forEach(r => {      // 빈 목록 안내 줄은 제외
     const id = r.dataset.id;
     r.querySelector('.time').onclick = () => startBuff(id);
     r.querySelector('.time').oncontextmenu = e => { e.preventDefault(); stopBuff(id); };
@@ -219,11 +236,12 @@ function tick() {
     let remain = null;
     const hear = S.hear && !S.partyMute.includes(pid(p)) && !S.partyHide.includes(pid(p));
     if (!p.ended) {
+      checkClock(k.split('/')[0], 300);      // 5분마다 다시 확인
       remain = p.dur - (now - p.start) / 1000;
       if (p.pre > 0 && !p.prewarned && remain <= p.pre && remain > 0) {
-        p.prewarned = true; if (hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'pre', Math.round(remain)), 'pre');
+        p.prewarned = p.saidPre = true; if (hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'pre', Math.round(remain)), 'pre');
       }
-      if (remain <= 0) { p.ended = true; remain = null; if (hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'end'), 'end'); }
+      if (remain <= 0) { p.ended = p.saidEnd = true; remain = null; if (hear) alertMsg((S.nickPrefix ? p.nick + ' ' : '') + render(p, 'end'), 'end'); }
     }
     if (el) paintRow(el, remain, p.pre, p.ended);
   }
@@ -301,6 +319,48 @@ $('addBuff').onclick = () => {
   S.buffs.push({ id, name: '새 버프', dur: 120, pre: 10, key: '', msg: {} }); save(); draw(); openDlg(id);
 };
 
+// ---------- 캐릭터 프로필 ----------
+function drawProfiles() {
+  const has = S.profiles.length > 0;
+  $('profSel').style.display = has ? '' : 'none'; $('profNone').style.display = has ? 'none' : '';
+  $('profSel').innerHTML = (S.profile ? '' : '<option value="">선택하세요</option>') + S.profiles.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
+  $('profSel').value = S.profile;
+  $('profNew').textContent = has ? '＋ 새 프로필' : '＋ 프로필 저장';
+  $('profRen').style.display = $('profDel').style.display = S.profile ? '' : 'none';
+}
+function askProfName(initial = '') {
+  const name = (prompt('프로필 이름 (예: 팔라딘, 프리)', initial) || '').trim().slice(0, 12);
+  if (!name || name === initial) return null;
+  if (S.profiles.some(p => p.name === name)) { alert(`'${name}' 프로필이 이미 있어요. 다른 이름으로 해 주세요.`); return null; }
+  return name;
+}
+function useProfile(name) {          // 돌고 있던 버프를 멈추고(파티원 화면에서도 지움) 다른 프로필로 바꿈
+  const p = S.profiles.find(x => x.name === name); if (!p) return;
+  save();
+  for (const b of S.buffs) if (run[b.id]) { publish({ t: 'stop', id: b.id }); delete run[b.id]; }
+  S.profile = name; S.buffs = p.buffs; save(); drawProfiles(); draw();
+}
+$('profSel').onchange = () => { const v = $('profSel').value; $('profSel').blur(); if (v && v !== S.profile) useProfile(v); };
+$('profNew').onclick = () => {
+  const name = askProfName(); if (!name) return;
+  if (!S.profile) {                  // 아직 선택된 프로필이 없으면 지금 버프 목록을 그 이름으로 저장
+    S.profiles.push({ name, buffs: S.buffs }); S.profile = name; save(); drawProfiles(); return;
+  }
+  const copy = S.buffs.length && confirm(`'${S.profile}'의 버프를 '${name}'에 복사할까요?\n\n확인: 복사해서 시작 / 취소: 빈 목록으로 시작`);
+  S.profiles.push({ name, buffs: copy ? JSON.parse(JSON.stringify(S.buffs)) : [] }); useProfile(name);
+};
+$('profRen').onclick = () => {
+  const name = askProfName(S.profile); if (!name) return;
+  curProf().name = name; S.profile = name; save(); drawProfiles();
+};
+$('profDel').onclick = () => {
+  const old = S.profile, rest = S.profiles.filter(p => p.name !== old);
+  if (!confirm(`'${old}' 프로필을 지울까요?\n` + (rest.length ? `저장된 버프도 함께 지워지고 '${rest[0].name}' 프로필로 바뀌어요.` : '지금 버프 목록은 화면에 그대로 남아요.'))) return;
+  if (rest.length) useProfile(rest[0].name); else S.profile = '';
+  S.profiles = rest; save(); drawProfiles();
+};
+drawProfiles();
+
 // ---------- 옵션 ----------
 S.sound = false;   // 효과음(삐삐)은 쓰지 않음 — 음성 문구만
 for (const [el, k] of [['optVoice', 'voice'], ['optPopup', 'popup'], ['optSend', 'send'], ['optHear', 'hear'], ['optNickPrefix', 'nickPrefix']]) {
@@ -368,23 +428,55 @@ function publish(obj) {
   obj.nick = myNick(); mq.publish(topic, JSON.stringify(obj), true);
 }
 function setShare(t, on) { $('shareState').textContent = t; $('shareState').className = 'small' + (on ? ' shareon' : ''); }
+// ----- 시계 자동 보정: 상대 기기와 시각을 비교해 차이만큼 빼고 계산 (화면에는 안 보이는 신호) -----
+const peers = {};        // 보낸사람ID -> {off(상대 시계 - 내 시계, ms), rtt, asked}
+const partyRaw = {};     // 마지막으로 받은 내용 (시계 차이를 알게 되면 다시 계산)
+const sendClock = o => { if (mq && S.room) mq.publish(topicOf('_clock'), JSON.stringify(o), false); };
+function checkClock(cid, every) {      // 4번 물어보고 가장 빨리 온 답을 씀. 최근 every초 안에 물어봤으면 넘어감
+  const p = peers[cid] = peers[cid] || { off: null, rtt: 9000, asked: null }, now = performance.now();
+  if (p.asked != null && now - p.asked < every * 1000) return;
+  p.asked = now; p.rtt = 9000;
+  for (let i = 0; i < 4; i++) setTimeout(() => sendClock({ t: 'ping', to: cid, t0: Date.now() }), i * 300);
+}
+function onClock(cid, raw) {
+  const now = Date.now(); let m; try { m = JSON.parse(raw); } catch { return; }
+  if (!m || m.to !== clientId) return;
+  if (m.t === 'ping') { sendClock({ t: 'pong', to: cid, t0: m.t0, t1: now, t2: Date.now() }); return; }
+  const p = peers[cid]; if (m.t !== 'pong' || !p) return;
+  const rtt = (now - m.t0) - (m.t2 - m.t1), off = ((m.t1 - m.t0) + (m.t2 - now)) / 2;
+  if (!(rtt >= 0 && rtt < 5000 && rtt < p.rtt)) return;
+  p.rtt = rtt;
+  if (p.off != null && Math.abs(off - p.off) < 50) return;
+  p.off = off;
+  for (const k in partyRaw) if (k.split('/')[0] === cid) applyParty(k, partyRaw[k]);
+}
+function clearParty() { for (const o of [party, partyRaw, peers]) for (const k in o) delete o[k]; }
+
 function onMqtt(topic, raw) {
   const parts = topic.split('/');
   if (parts[2] === clientId) return;        // 내가 보낸 것
+  if (parts[3] === '_clock') { onClock(parts[2], raw); return; }
   const k = parts.slice(2).join('/');
   let m = null; try { m = raw ? JSON.parse(raw) : null; } catch {}
-  if (!m || m.t !== 'start') { if (party[k]) { delete party[k]; drawParty(); } return; }
-  const remain = m.dur - (Date.now() - m.at) / 1000;
+  if (!m || m.t !== 'start') { delete partyRaw[k]; if (party[k]) { delete party[k]; drawParty(); } return; }
+  partyRaw[k] = m; applyParty(k, m); checkClock(parts[2], 30);
+}
+function applyParty(k, m) {
+  const start = m.at - ((peers[k.split('/')[0]] || {}).off || 0);      // 내 시계 기준 시작 시각
+  const remain = m.dur - (Date.now() - start) / 1000, pre = m.pre || 0;
   if (remain < -30) { delete party[k]; drawParty(); return; }   // 오래 전에 끝난 기록
   const old = party[k];
-  if (old && old.start === m.at) {
-    // 같은 버프인데 설정(이름·지속·미리 알림·문구)만 바뀐 경우 → 진행 상태는 두고 설정만 갱신
-    Object.assign(old, { nick: m.nick || old.nick, name: m.name, dur: m.dur, pre: m.pre || 0, msg: m.msg || {} });
-    old.ended = remain <= 0 ? true : false;
+  if (old && old.at === m.at) {
+    // 같은 버프인데 설정(이름·지속·미리 알림·문구)이나 시계 차이만 바뀐 경우 → 진행 상태는 두고 갱신
+    const changed = old.dur !== m.dur;
+    Object.assign(old, { nick: m.nick || old.nick, name: m.name, dur: m.dur, pre, msg: m.msg || {}, start });
+    if (remain > 0 && (changed || !old.saidEnd)) old.ended = old.saidEnd = false;
+    else if (remain <= (changed ? 0 : -3)) old.ended = true;
+    if (remain > pre && !old.saidPre) old.prewarned = false;
     drawParty(); return;
   }
-  party[k] = { nick: m.nick || '파티원', name: m.name, dur: m.dur, pre: m.pre || 0, msg: m.msg || {}, start: m.at,
-               prewarned: remain <= (m.pre || 0), ended: remain <= 0 };
+  party[k] = { nick: m.nick || '파티원', name: m.name, dur: m.dur, pre, msg: m.msg || {}, start, at: m.at,
+               prewarned: remain <= pre, ended: remain <= 0, saidPre: false, saidEnd: false };
   drawParty();
 }
 // 파티원 버프 이름표 (닉네임|버프이름) → 다시 걸어도, 페이지를 다시 열어도 숨김/알림 끔 유지
@@ -419,7 +511,7 @@ async function joinRoom(room) {
   const seq = ++joinSeq;
   if (mq) { mq.closing = true; mq.close(); mq = null; }
   S.room = room; save();
-  for (const k in party) delete party[k];
+  clearParty();
   history.replaceState(null, '', location.pathname + location.search + '#room=' + room);
   drawParty(); setShare('· 연결 중…');
   for (let n = 0; seq === joinSeq; n++) {
@@ -440,7 +532,7 @@ async function joinRoom(room) {
 function leaveRoom() {
   if (mq) { for (const b of S.buffs) mq.publish(topicOf(b.id), '', true); mq.closing = true; const m = mq; setTimeout(() => m.close(), 300); mq = null; }
   joinSeq++; S.room = ''; save();
-  for (const k in party) delete party[k];
+  clearParty();
   history.replaceState(null, '', location.pathname + location.search);
   setShare(''); drawParty();
 }
